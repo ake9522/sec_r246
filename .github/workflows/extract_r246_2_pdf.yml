@@ -1,0 +1,60 @@
+name: Extract SEC Form 246-2 PDF (BCP/BCPG/BBGI)
+
+on:
+  workflow_run:
+    workflows: ["Scrape SEC Form 246-2 (Auto 1000D)"]
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      target_securities:
+        description: "Comma-separated symbols (or ALL)"
+        required: false
+        default: "BCP,BCPG,BBGI"
+      force_reextract:
+        description: "Re-extract all matching PDFs (true/false)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+jobs:
+  extract-pdf:
+    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout latest main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Extract SEC Form 246-2 PDFs
+        env:
+          TARGET_SECURITIES: ${{ github.event.inputs.target_securities || 'BCP,BCPG,BBGI' }}
+          FORCE_REEXTRACT: ${{ github.event.inputs.force_reextract || 'false' }}
+        run: python extract_r246_2_pdf.py
+
+      - name: Commit and push extracted PDF CSV
+        run: |
+          git config --local user.name "github-actions[bot]"
+          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/sec_r246_2_pdf_extracted.csv data/sec_r246_2_pdf_errors.csv
+          if git diff --staged --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Update SEC Form 246-2 extracted PDF data ($(date -u +'%Y-%m-%d'))"
+            git push
+          fi
