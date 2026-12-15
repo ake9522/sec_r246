@@ -14,8 +14,6 @@ BASE_URL = "https://market.sec.or.th/public/idisc/th/Viewmore/r246-2"
 OUTPUT_FILE = "data/sec_r246_2.csv"
 
 TEXT_COLS = [
-    "company",
-    "symbol",
     "reporter",
     "method",
     "security_type",
@@ -33,8 +31,6 @@ NUM_COLS = [
     "group_pct_after",
 ]
 OUTPUT_COLS = [
-    "company",
-    "symbol",
     "reporter",
     "method",
     "security_type",
@@ -68,11 +64,6 @@ def get_session() -> cffi_requests.Session:
     return session
 
 
-def extract_symbol(company_name: str) -> str:
-    match = re.search(r"\(([^()]+)\)\s*$", company_name)
-    return match.group(1).strip() if match else ""
-
-
 def parse_number(value: str):
     cleaned = value.replace(",", "").replace("%", "").strip()
     if not cleaned or cleaned == "-":
@@ -103,8 +94,6 @@ def generate_date_chunks(start_date: date, end_date: date, chunk_days: int = 60)
 def map_header_to_field(header_text: str) -> str | None:
     h_no_space = re.sub(r"\s+", "", header_text)
 
-    if "ชื่อกิจการ" in h_no_space or "ชื่อหลักทรัพย์" in h_no_space or h_no_space in ("หลักทรัพย์", "กิจการ"):
-        return "company"
     if "ชื่อผู้ได้มา" in h_no_space or "ผู้ได้มา" in h_no_space:
         return "reporter"
     if "วิธีการ" in h_no_space:
@@ -195,7 +184,6 @@ def fetch_chunk(session: cffi_requests.Session, date_from: str, date_to: str, da
                 else:
                     row_data[field] = " ".join(td.get_text().split())
 
-            row_data["symbol"] = extract_symbol(row_data["company"])
             records.append(row_data)
 
     return records
@@ -274,7 +262,6 @@ def main():
     df_all = df_all.drop_duplicates(
         subset=[
             "doc_no",
-            "company",
             "reporter",
             "method",
             "security_type",
