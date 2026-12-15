@@ -1,3 +1,4 @@
+import base64
 import io
 import os
 import random
@@ -22,7 +23,7 @@ ERROR_CSV = "data/sec_r246_2_pdf_errors.csv"
 
 SAVE_EVERY = 20
 REQUEST_DELAY = (0.30, 0.70)
-SELENIUM_DOWNLOAD_TIMEOUT = 45
+SELENIUM_DOWNLOAD_TIMEOUT = 20
 
 OUTPUT_COLUMNS = [
     "source_row", "source_pdf_url", "source_reference_no",
@@ -424,9 +425,6 @@ def make_pdf_session() -> cffi_requests.Session:
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "th-TH,th;q=0.9,en-US;q=0.8,en;q=0.7",
         "Referer": VIEWMORE_URL,
-        "Sec-Fetch-Dest": "document",
-        "Sec-Fetch-Mode": "navigate",
-        "Sec-Fetch-Site": "same-site",
         "Upgrade-Insecure-Requests": "1",
     })
     try:
@@ -439,7 +437,7 @@ def make_pdf_session() -> cffi_requests.Session:
 
 
 def make_pdf_browser(download_folder: str) -> webdriver.Chrome:
-    """เปิด Headless Chrome สำหรับผ่าน WAF เพื่อดาวน์โหลดไฟล์ PDF"""
+    """เปิด Headless Chrome พร้อมปิด Automation Flag และตั้ง User-Agent ปกติ"""
     chrome_options = Options()
     chrome_options.add_argument("--headless=new")
     chrome_options.add_argument("--disable-gpu")
@@ -449,6 +447,10 @@ def make_pdf_browser(download_folder: str) -> webdriver.Chrome:
     chrome_options.add_argument("--disable-blink-features=AutomationControlled")
     chrome_options.add_experimental_option("excludeSwitches", ["enable-automation"])
     chrome_options.add_experimental_option("useAutomationExtension", False)
+    chrome_options.add_argument(
+        "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    )
     chrome_options.add_experimental_option("prefs", {
         "download.default_directory": os.path.abspath(download_folder),
         "download.prompt_for_download": False,
@@ -458,64 +460,122 @@ def make_pdf_browser(download_folder: str) -> webdriver.Chrome:
     })
 
     browser = webdriver.Chrome(options=chrome_options)
+    browser.set_script_timeout(60)
     browser.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {
         "source": "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
     })
-    browser.execute_cdp_cmd("Page.setDownloadBehavior", {
+    browser.execute_cdp_cmd("Browser.setDownloadBehavior", {
         "behavior": "allow",
         "downloadPath": os.path.abspath(download_folder),
+        "eventsEnabled": True,
     })
 
-    # เปิดหน้าหลักเพื่อรับ WAF Cookie ของเบราว์เซอร์ก่อน
     try:
         browser.get(VIEWMORE_URL)
-        time.sleep(3)
+        time.sleep(4)
+        print(f"Browser warm-up title: {clean_text(browser.title)[:80]}")
     except Exception as e:
         print(f"Browser warm-up warning: {e}")
 
-    print("เปิด Headless Chrome สำเร็จ")
     return browser
 
 
+FETCH_PDF_JS = """
+const url = arguments[0];
+const callback = arguments[arguments.length - 1];
+
+fetch(url, { credentials: 'include' })
+  .then(async (resp) => {
+    const contentType = resp.headers.get('content-type') || '';
+    const buf = await resp.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    callback({
+      ok: resp.ok,
+      status: resp.status,
+      contentType: contentType,
+      base64: btoa(binary)
+    });
+  })
+  .catch((err) => {
+    callback({
+      ok: false,
+      status: 0,
+      contentType: '',
+      error: String(err)
+    });
+  });
+"""
+
+
 def download_pdf_with_browser(browser: webdriver.Chrome, pdf_url: str, download_folder: str) -> bytes:
-    """ดาวน์โหลด PDF ผ่าน Chrome และคืนค่าเป็น bytes พร้อมลบไฟล์ชั่วคราวหลังอ่านเสร็จ"""
-    for name in os.listdir(download_folder):
-        path = os.path.join(download_folder, name)
-        try:
-            if os.path.isfile(path):
-                os.remove(path)
-        except OSError:
-            pass
+    """ลองดึงผ่าน JS fetch() ภายในเบราว์เซอร์ก่อน และ fallback เป็นดาวน์โหลดไฟล์หากข้ามโดเมน"""
+    res = browser.execute_async_script(FETCH_PDF_JS, pdf_url)
+
+    if res and res.get("base64"):
+        raw_bytes = base64.b64decode(res["base64"])
+        if raw_bytes.startswith(b"%PDF"):
+            return raw_bytes
+        snippet = clean_text(raw_bytes[:300].decode("utf-8", errors="ignore"))
+        raise RuntimeError(
+            f"Browser fetch HTTP {res.get('status')} ({res.get('contentType')}): {snippet}"
+        )
+
+    if res and res.get("status", 0) != 0:
+        raise RuntimeError(
+            f"Browser fetch HTTP {res.get('status')} | {res.get('error', '')}"
+        )
+
+    # กรณี status == 0 (ข้ามโดเมนติด CORS) ให้สั่งเปิด URL ตรงเพื่อดาวน์โหลดไฟล์
+    watch_dirs = [download_folder, os.path.expanduser("~/Downloads")]
+    for d in watch_dirs:
+        if os.path.isdir(d):
+            for name in os.listdir(d):
+                p = os.path.join(d, name)
+                try:
+                    if os.path.isfile(p):
+                        os.remove(p)
+                except OSError:
+                    pass
 
     browser.get(pdf_url)
     deadline = time.time() + SELENIUM_DOWNLOAD_TIMEOUT
 
     while time.time() < deadline:
-        names = os.listdir(download_folder)
-        downloading = any(name.endswith((".crdownload", ".tmp")) for name in names)
-        completed = [
-            os.path.join(download_folder, name)
-            for name in names
-            if not name.lower().endswith((".crdownload", ".tmp", ".htm", ".html"))
-        ]
-
-        if completed and not downloading:
-            completed.sort(key=os.path.getmtime, reverse=True)
-            for candidate in completed:
-                try:
-                    with open(candidate, "rb") as f:
-                        content = f.read()
-                    if content.startswith(b"%PDF"):
-                        try:
-                            os.remove(candidate)
-                        except OSError:
-                            pass
-                        return content
-                except (PermissionError, OSError):
-                    continue
+        for d in watch_dirs:
+            if not os.path.isdir(d):
+                continue
+            names = os.listdir(d)
+            downloading = any(n.endswith((".crdownload", ".tmp")) for n in names)
+            completed = [
+                os.path.join(d, n)
+                for n in names
+                if not n.lower().endswith((".crdownload", ".tmp", ".htm", ".html"))
+            ]
+            if completed and not downloading:
+                completed.sort(key=os.path.getmtime, reverse=True)
+                for candidate in completed:
+                    try:
+                        with open(candidate, "rb") as f:
+                            content = f.read()
+                        if content.startswith(b"%PDF"):
+                            try:
+                                os.remove(candidate)
+                            except OSError:
+                                pass
+                            return content
+                    except (PermissionError, OSError):
+                        continue
         time.sleep(0.5)
 
-    raise TimeoutError(f"Chrome ดาวน์โหลด PDF ไม่สำเร็จภายใน {SELENIUM_DOWNLOAD_TIMEOUT} วินาที")
+    page_snippet = clean_text(browser.title or "")
+    raise TimeoutError(
+        f"Chrome ดาวน์โหลด PDF ไม่สำเร็จภายใน {SELENIUM_DOWNLOAD_TIMEOUT} วินาที (title={page_snippet})"
+    )
 
 
 def main():
