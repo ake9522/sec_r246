@@ -1,72 +1,68 @@
-name: Run Holder Change Scraper
+name: Scrape SEC Form 246-2 (Auto 1000D)
 
 on:
   schedule:
-    # 10:13 น. เวลาไทย
-    - cron: '13 3 * * 0-5'
-
-    # 11:13 น. เวลาไทย
-    - cron: '13 4 * * 0-5'
-
-    # 12:13 น. เวลาไทย
-    - cron: '13 5 * * 0-5'
-
-    # 13:13 น. เวลาไทย
-    - cron: '13 6 * * 0-5'
-
-    # 14:13 น. เวลาไทย
-    - cron: '13 7 * * 0-5'
-
-    # 15:13 น. เวลาไทย
-    - cron: '13 8 * * 0-5'
-
-    # 16:13 น. เวลาไทย
-    - cron: '13 9 * * 0-5'
-
-    # 03:13 น. เวลาไทย
-    - cron: '13 20 * * 0-5'
-
+    # รันทุกวันเวลา 13:00 UTC = 20:00 น. เวลาไทย
+    - cron: "0 13 * * *"
   workflow_dispatch:
+    inputs:
+      force_full_refresh:
+        description: "Force full backfill (true/false)"
+        required: false
+        default: "false"
+      lookback_days:
+        description: "Lookback days for full backfill"
+        required: false
+        default: "1000"
+      incremental_days:
+        description: "Lookback days for incremental run"
+        required: false
+        default: "14"
+      date_type:
+        description: "DateType (1=วันที่ได้มา/จำหน่าย, 2=วันที่ ก.ล.ต. ได้รับแบบ)"
+        required: false
+        default: "1"
+
+permissions:
+  contents: write
 
 jobs:
-  scrape_data:
+  scrape:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      
+
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: "3.11"
+          cache: "pip"
 
-      - name: Install Dependencies
+      - name: Install dependencies
         run: |
-          pip install pandas requests beautifulsoup4 lxml html5lib pdfplumber selenium webdriver-manager
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
-      - name: Run Holder Change Scraper
-        run: python holder_change.py
+      - name: Run SEC 246-2 scraper
+        env:
+          LOOKBACK_DAYS: ${{ github.event.inputs.lookback_days || '1000' }}
+          INCREMENTAL_DAYS: ${{ github.event.inputs.incremental_days || '14' }}
+          CHUNK_DAYS: "60"
+          DATE_TYPE: ${{ github.event.inputs.date_type || '1' }}
+          FORCE_FULL_REFRESH: ${{ github.event.inputs.force_full_refresh || 'false' }}
+          KEEP_ROLLING_WINDOW: "false"
+        run: python scrape_r246_2.py
 
-      - name: Save Data to Main Branch
+      - name: Commit and push updated CSV
         run: |
-          # 1. ตั้งค่าบอท
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          
-          # 2. ดึงข้อมูลล่าสุดและสลับมาที่เส้นสีฟ้า (main) ให้ชัวร์
-          git fetch origin main
-          git checkout main
-          
-          # 3. เตรียมไฟล์ CSV
-          git add data_holder_change/*.csv
-          
-          # 4. ตรวจสอบและบันทึกข้อมูล (Commit & Push)
-          if ! git diff --cached --quiet; then
-            git commit -m "Auto-update trade data: $(date +'%Y-%m-%d %H:%M')"
-            git push origin main
+          git config --local user.name "github-actions[bot]"
+          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/sec_r246_2.csv
+          if git diff --staged --quiet; then
+            echo "No changes to commit."
           else
-            echo "No changes to update."
+            git commit -m "Update SEC Form 246-2 data ($(date -u +'%Y-%m-%d'))"
+            git push
           fi
