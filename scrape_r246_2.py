@@ -14,6 +14,7 @@ BASE_URL = "https://market.sec.or.th/public/idisc/th/Viewmore/r246-2"
 OUTPUT_FILE = "data/sec_r246_2.csv"
 
 TEXT_COLS = [
+    "security",
     "reporter",
     "method",
     "security_type",
@@ -31,6 +32,7 @@ NUM_COLS = [
     "group_pct_after",
 ]
 OUTPUT_COLS = [
+    "security",
     "reporter",
     "method",
     "security_type",
@@ -55,7 +57,6 @@ def get_session() -> cffi_requests.Session:
         "Referer": HOME_URL,
         "Upgrade-Insecure-Requests": "1",
     })
-    # แวะหน้าหลักเพื่อรับ Cookie ก่อน
     try:
         warm = session.get(HOME_URL, timeout=30)
         print(f"Warm-up {HOME_URL} -> HTTP {warm.status_code}")
@@ -94,6 +95,8 @@ def generate_date_chunks(start_date: date, end_date: date, chunk_days: int = 60)
 def map_header_to_field(header_text: str) -> str | None:
     h_no_space = re.sub(r"\s+", "", header_text)
 
+    if h_no_space in ("หลักทรัพย์", "ชื่อหลักทรัพย์", "ชื่อกิจการ"):
+        return "security"
     if "ชื่อผู้ได้มา" in h_no_space or "ผู้ได้มา" in h_no_space:
         return "reporter"
     if "วิธีการ" in h_no_space:
@@ -215,8 +218,12 @@ def main():
     keep_rolling_window = os.getenv("KEEP_ROLLING_WINDOW", "false").lower() == "true"
 
     file_exists = os.path.exists(OUTPUT_FILE)
+    schema_missing_security = False
+    if file_exists:
+        existing_cols = pd.read_csv(OUTPUT_FILE, nrows=0, encoding="utf-8-sig").columns
+        schema_missing_security = "security" not in existing_cols
 
-    if not file_exists or force_full:
+    if not file_exists or force_full or schema_missing_security:
         start_date = today - timedelta(days=lookback_days)
         mode = f"FULL BACKFILL ({lookback_days} days)"
     else:
@@ -253,7 +260,7 @@ def main():
         print("No data fetched on initial run. Failing job.")
         sys.exit(1)
 
-    if file_exists and not force_full:
+    if file_exists and not force_full and not schema_missing_security:
         df_old = normalize_df(pd.read_csv(OUTPUT_FILE, encoding="utf-8-sig", dtype=str))
         df_all = pd.concat([df_old, df_new], ignore_index=True)
     else:
@@ -262,6 +269,7 @@ def main():
     df_all = df_all.drop_duplicates(
         subset=[
             "doc_no",
+            "security",
             "reporter",
             "method",
             "security_type",
