@@ -2,21 +2,27 @@ import io
 import os
 import random
 import re
+import shutil
 import sys
+import tempfile
 import time
 import unicodedata
 
 import pandas as pd
 import pdfplumber
 from curl_cffi import requests as cffi_requests
+from selenium import webdriver
+from selenium.webdriver.chrome.options import Options
 
 HOME_URL = "https://market.sec.or.th/public/idisc/th/r246"
+VIEWMORE_URL = "https://market.sec.or.th/public/idisc/th/Viewmore/r246-2"
 INPUT_CSV = "data/sec_r246_2.csv"
 OUTPUT_CSV = "data/sec_r246_2_pdf_extracted.csv"
 ERROR_CSV = "data/sec_r246_2_pdf_errors.csv"
 
 SAVE_EVERY = 20
 REQUEST_DELAY = (0.30, 0.70)
+SELENIUM_DOWNLOAD_TIMEOUT = 45
 
 OUTPUT_COLUMNS = [
     "source_row", "source_pdf_url", "source_reference_no",
@@ -415,16 +421,101 @@ def parse_pdf(pdf_bytes, source_row, source_url, source_reference):
 def make_pdf_session() -> cffi_requests.Session:
     session = cffi_requests.Session(impersonate="chrome")
     session.headers.update({
-        "Accept": "application/pdf,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "th-TH,th;q=0.9,en-US;q=0.8,en;q=0.7",
-        "Referer": HOME_URL,
+        "Referer": VIEWMORE_URL,
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "same-site",
+        "Upgrade-Insecure-Requests": "1",
     })
     try:
-        warm = session.get(HOME_URL, timeout=30)
-        print(f"Warm-up {HOME_URL} -> HTTP {warm.status_code}")
+        session.get(HOME_URL, timeout=30)
+        warm = session.get(VIEWMORE_URL, timeout=30)
+        print(f"Warm-up {VIEWMORE_URL} -> HTTP {warm.status_code}")
     except Exception as e:
         print(f"Warm-up warning: {e}")
     return session
+
+
+def make_pdf_browser(download_folder: str) -> webdriver.Chrome:
+    """เปิด Headless Chrome สำหรับผ่าน WAF เพื่อดาวน์โหลดไฟล์ PDF"""
+    chrome_options = Options()
+    chrome_options.add_argument("--headless=new")
+    chrome_options.add_argument("--disable-gpu")
+    chrome_options.add_argument("--no-sandbox")
+    chrome_options.add_argument("--disable-dev-shm-usage")
+    chrome_options.add_argument("--window-size=1280,900")
+    chrome_options.add_argument("--disable-blink-features=AutomationControlled")
+    chrome_options.add_experimental_option("excludeSwitches", ["enable-automation"])
+    chrome_options.add_experimental_option("useAutomationExtension", False)
+    chrome_options.add_experimental_option("prefs", {
+        "download.default_directory": os.path.abspath(download_folder),
+        "download.prompt_for_download": False,
+        "download.directory_upgrade": True,
+        "plugins.always_open_pdf_externally": True,
+        "safebrowsing.enabled": True,
+    })
+
+    browser = webdriver.Chrome(options=chrome_options)
+    browser.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {
+        "source": "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
+    })
+    browser.execute_cdp_cmd("Page.setDownloadBehavior", {
+        "behavior": "allow",
+        "downloadPath": os.path.abspath(download_folder),
+    })
+
+    # เปิดหน้าหลักเพื่อรับ WAF Cookie ของเบราว์เซอร์ก่อน
+    try:
+        browser.get(VIEWMORE_URL)
+        time.sleep(3)
+    except Exception as e:
+        print(f"Browser warm-up warning: {e}")
+
+    print("เปิด Headless Chrome สำเร็จ")
+    return browser
+
+
+def download_pdf_with_browser(browser: webdriver.Chrome, pdf_url: str, download_folder: str) -> bytes:
+    """ดาวน์โหลด PDF ผ่าน Chrome และคืนค่าเป็น bytes พร้อมลบไฟล์ชั่วคราวหลังอ่านเสร็จ"""
+    for name in os.listdir(download_folder):
+        path = os.path.join(download_folder, name)
+        try:
+            if os.path.isfile(path):
+                os.remove(path)
+        except OSError:
+            pass
+
+    browser.get(pdf_url)
+    deadline = time.time() + SELENIUM_DOWNLOAD_TIMEOUT
+
+    while time.time() < deadline:
+        names = os.listdir(download_folder)
+        downloading = any(name.endswith((".crdownload", ".tmp")) for name in names)
+        completed = [
+            os.path.join(download_folder, name)
+            for name in names
+            if not name.lower().endswith((".crdownload", ".tmp", ".htm", ".html"))
+        ]
+
+        if completed and not downloading:
+            completed.sort(key=os.path.getmtime, reverse=True)
+            for candidate in completed:
+                try:
+                    with open(candidate, "rb") as f:
+                        content = f.read()
+                    if content.startswith(b"%PDF"):
+                        try:
+                            os.remove(candidate)
+                        except OSError:
+                            pass
+                        return content
+                except (PermissionError, OSError):
+                    continue
+        time.sleep(0.5)
+
+    raise TimeoutError(f"Chrome ดาวน์โหลด PDF ไม่สำเร็จภายใน {SELENIUM_DOWNLOAD_TIMEOUT} วินาที")
 
 
 def main():
@@ -442,8 +533,7 @@ def main():
     missing_cols = required_cols - set(df_source.columns)
     if missing_cols:
         raise ValueError(
-            f"ไม่พบคอลัมน์ที่จำเป็นใน {INPUT_CSV}: {sorted(missing_cols)} "
-            "(กรุณารัน scrape_r246_2.py เวอร์ชันที่เก็บคอลัมน์ security ก่อน)"
+            f"ไม่พบคอลัมน์ที่จำเป็นใน {INPUT_CSV}: {sorted(missing_cols)}"
         )
 
     security_normalized = df_source["security"].fillna("").str.strip().str.upper()
@@ -484,61 +574,72 @@ def main():
                 existing.loc[existing["extraction_status"] == "success", "source_pdf_url"].map(clean_text)
             )
             print(f"พบข้อมูลเดิม {len(existing):,} แถว; สำเร็จแล้ว {len(completed_urls):,} URL")
-        else:
-            print("โครงสร้างไฟล์เดิมไม่ตรงกับเวอร์ชันใหม่: จะ Extract ใหม่ทั้งหมด")
 
     pending_count = sum(1 for u in work["pdf_url"].map(clean_text) if u not in completed_urls)
     print(f"จำนวน PDF ที่ต้องดาวน์โหลดใหม่รอบนี้: {pending_count:,} ไฟล์")
 
     if pending_count > 0:
         pdf_session = make_pdf_session()
+        browser = None
+        use_browser_only = False
+        browser_download_folder = tempfile.mkdtemp(prefix="sec_pdf_")
         total = len(work)
 
-        for count, (source_index, row) in enumerate(work.iterrows(), start=1):
-            pdf_url = clean_text(row["pdf_url"])
-            source_reference = clean_text(row.get("doc_no", ""))
+        try:
+            for count, (source_index, row) in enumerate(work.iterrows(), start=1):
+                pdf_url = clean_text(row["pdf_url"])
+                source_reference = clean_text(row.get("doc_no", ""))
 
-            if pdf_url in completed_urls:
-                continue
+                if pdf_url in completed_urls:
+                    continue
 
-            try:
-                response = pdf_session.get(pdf_url, timeout=60)
-                if response.status_code != 200:
-                    raise RuntimeError(f"HTTP {response.status_code}")
+                try:
+                    pdf_bytes = None
+                    if not use_browser_only:
+                        response = pdf_session.get(pdf_url, timeout=60)
+                        if response.status_code == 200 and response.content.startswith(b"%PDF"):
+                            pdf_bytes = response.content
+                        elif response.status_code == 403 or not response.content.startswith(b"%PDF"):
+                            print(f"SEC ตอบ HTTP {response.status_code}: สลับไปใช้ Headless Chrome")
+                            use_browser_only = True
 
-                pdf_bytes = response.content
-                if not pdf_bytes.startswith(b"%PDF"):
-                    raise ValueError(
-                        f"URL ไม่ได้ส่งกลับไฟล์ PDF; content-type={response.headers.get('content-type', '')}"
+                    if pdf_bytes is None:
+                        if browser is None:
+                            browser = make_pdf_browser(browser_download_folder)
+                        pdf_bytes = download_pdf_with_browser(browser, pdf_url, browser_download_folder)
+
+                    parsed = parse_pdf(pdf_bytes, source_index, pdf_url, source_reference)
+                    results = [item for item in results if clean_text(item.get("source_pdf_url")) != pdf_url]
+                    results.append(parsed)
+                    completed_urls.add(pdf_url)
+                    print(f"[{count:,}/{total:,}] OK {parsed['reference_no']} {parsed['security_symbol']}")
+
+                except Exception as error:
+                    error_row = {column: "" for column in OUTPUT_COLUMNS}
+                    error_row.update({
+                        "source_row": source_index,
+                        "source_pdf_url": pdf_url,
+                        "source_reference_no": source_reference,
+                        "extraction_status": "error",
+                        "error_message": str(error)[:500],
+                    })
+                    results = [item for item in results if clean_text(item.get("source_pdf_url")) != pdf_url]
+                    results.append(error_row)
+                    print(f"[{count:,}/{total:,}] ERROR {source_reference}: {error}")
+
+                if count % SAVE_EVERY == 0:
+                    os.makedirs(os.path.dirname(OUTPUT_CSV), exist_ok=True)
+                    pd.DataFrame(results).reindex(columns=OUTPUT_COLUMNS).to_csv(
+                        OUTPUT_CSV, index=False, encoding="utf-8-sig"
                     )
+                    print(f"บันทึกผลลัพธ์ชั่วคราวแล้ว {len(results):,} แถว")
 
-                parsed = parse_pdf(pdf_bytes, source_index, pdf_url, source_reference)
-                results = [item for item in results if clean_text(item.get("source_pdf_url")) != pdf_url]
-                results.append(parsed)
-                completed_urls.add(pdf_url)
-                print(f"[{count:,}/{total:,}] OK {parsed['reference_no']} {parsed['security_symbol']}")
+                time.sleep(random.uniform(*REQUEST_DELAY))
 
-            except Exception as error:
-                error_row = {column: "" for column in OUTPUT_COLUMNS}
-                error_row.update({
-                    "source_row": source_index,
-                    "source_pdf_url": pdf_url,
-                    "source_reference_no": source_reference,
-                    "extraction_status": "error",
-                    "error_message": str(error)[:500],
-                })
-                results = [item for item in results if clean_text(item.get("source_pdf_url")) != pdf_url]
-                results.append(error_row)
-                print(f"[{count:,}/{total:,}] ERROR {source_reference}: {error}")
-
-            if count % SAVE_EVERY == 0:
-                os.makedirs(os.path.dirname(OUTPUT_CSV), exist_ok=True)
-                pd.DataFrame(results).reindex(columns=OUTPUT_COLUMNS).to_csv(
-                    OUTPUT_CSV, index=False, encoding="utf-8-sig"
-                )
-                print(f"บันทึกผลลัพธ์ชั่วคราวแล้ว {len(results):,} แถว")
-
-            time.sleep(random.uniform(*REQUEST_DELAY))
+        finally:
+            if browser is not None:
+                browser.quit()
+            shutil.rmtree(browser_download_folder, ignore_errors=True)
 
     os.makedirs(os.path.dirname(OUTPUT_CSV), exist_ok=True)
     df_output = pd.DataFrame(results).reindex(columns=OUTPUT_COLUMNS)
