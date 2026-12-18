@@ -3,8 +3,8 @@ name: Scrape SEC Form 246-2 (Auto 1000D)
 on:
   # รันอัตโนมัติตามเวลาที่กำหนด (เวลาใน GitHub Actions เป็น UTC = เวลาไทย - 7 ชม.)
   schedule:
-    # 17:07 UTC (วันอาทิตย์-ศุกร์) = 00:07 น. เวลาไทย (วันจันทร์-เสาร์)
-    - cron: '7 17 * * 0-5'
+    # 18:07 UTC (วันอาทิตย์-ศุกร์) = 01:07 น. เวลาไทย (วันจันทร์-เสาร์)
+    - cron: '7 18 * * 0-5'
   workflow_dispatch:
     inputs:
       force_full_refresh:
