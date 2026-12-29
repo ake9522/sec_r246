@@ -1,4 +1,6 @@
 ﻿security,reporter,method,security_type,pct_before,pct_transacted,pct_after,transaction_date,group_pct_before,group_pct_transacted,group_pct_after,remark,pdf_url,doc_no
+TSE,บริษัท สเตคเอ็กซ์ เวนเจอร์ส จำกัด,ได้มา,หุ้น,0.0,9.0097,9.0097,2026-12-24,0.0,9.0097,9.0097,,https://web-r246-api.sec.or.th/api/forms/pdf/publish/6b33203e120218f28c66eb6e,246044852612-1
+TSE,บริษัท ซิโน-ไทย เอ็นจีเนียริ่ง แอนด์ คอนสตรัคชั่น จำกัด (มหาชน),จำหน่าย,หุ้น,9.0097,9.0097,0.0,2026-12-24,9.0097,9.0097,0.0,,https://web-r246-api.sec.or.th/api/forms/pdf/publish/6b331d48120218f28c66eb6d,246044842612-1
 TMD,บริษัท สวนอุตสาหกรรมโรจนะ จำกัด (มหาชน),ได้มา,หุ้น,0.0,24.8999,24.8999,2026-12-23,0.0,24.8999,24.8999,,https://web-r246-api.sec.or.th/api/forms/pdf/publish/6b2dee60120218f28c66eb6b,246044832612-1
 TMD,นาย เนตร จรัญวาศน์,จำหน่าย,หุ้น,35.2492,24.8999,10.3492,2026-12-23,35.2492,24.8999,10.3492,,https://web-r246-api.sec.or.th/api/forms/pdf/publish/6b2bd846120218f28c66eb68,246044822612-1
 SORKON,นาย อยุทธ์ ชาญเศรษฐิกุล,จำหน่าย,หุ้น,5.0005,0.0114,4.989,2026-12-22,5.0005,0.0114,4.989,,https://web-r246-api.sec.or.th/api/forms/pdf/publish/6b2b6c35120218f28c66eb67,246044812612-1
